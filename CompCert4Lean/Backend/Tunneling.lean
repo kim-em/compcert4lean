@@ -332,7 +332,7 @@ private theorem recordCondsTermination : recordCondsTerminationStatement := by
               simp [record_cond]
               exact ⟨hpreserve, hP.2⟩
           | Lcond cond args s1 s2 =>
-              unfold record_cond
+              delta record_cond
               cases hpeq : peq (U.repr u s1) (U.repr u s2) with
               | right hneq =>
                   simp [hpeq]

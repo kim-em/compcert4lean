@@ -300,7 +300,7 @@ private theorem addressing32_agree_two {a b : val} {args' : List val} {n : nval}
 
 theorem needs_of_addressing_32_sound : needs_of_addressing_32_soundStatement := by
   intro ge sp addr args v nv args' heval hagree
-  unfold eval_addressing32 at heval
+  simp only [eval_addressing32] at heval
   split at heval <;> try { simp [CompCert4Lean.X86_64.Archi.ptr64] at heval }
   all_goals
     simp only [Option.some.injEq] at heval
@@ -364,7 +364,7 @@ theorem needs_of_addressing_64_sound : needs_of_addressing_64_soundStatement := 
       eval_addressing64 (F := CompCert4Lean.Backend.RTL.fundef) (V := Unit)
           ge (Vptr sp Ptrofs.zero) addr args' = some v' ∧
         vagree v v' nv
-  unfold eval_addressing64 at heval
+  simp only [eval_addressing64] at heval
   split at heval <;> try { simp [CompCert4Lean.X86_64.Archi.ptr64] at heval }
   all_goals
     cases heval

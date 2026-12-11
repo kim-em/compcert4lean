@@ -2465,7 +2465,8 @@ theorem eval_cmplu
           apply eval_expr.eval_Eop le (Ointconst
             (if Int64.cmpu c n1 n2 then Int.one else Int.zero)) Enil [] v
             (eval_exprlist.nil le)
-          unfold Val.cmplu Val.cmplu_bool at hv
+          unfold Val.cmplu at hv
+          delta Val.cmplu_bool at hv
           simp only [Option.map_some] at hv
           rw [← hv]
           cases Int64.cmpu c n1 n2 <;> rfl

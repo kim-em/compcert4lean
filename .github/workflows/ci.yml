@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+
+      # A cold build of the whole development is long on a hosted runner, so
+      # the build directory is cached per toolchain and manifest, falling back
+      # to the most recent build for the same toolchain.
+      - uses: actions/cache@v6
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: true
+          use-mathlib-cache: false
+
+      - name: Allocator tests
+        run: |
+          lake build allocatorTests
+          .lake/build/bin/allocatorTests
+
+      - name: Runtime helper, target header and codec checks
+        run: |
+          lake env lean --run tests/prototype/RuntimeHelpers.lean
+          lake env lean tests/prototype/TargetHeader.lean
+          lake env lean tests/prototype/CodecDecoding.lean
+
+      - name: Trust check (only propext, Classical.choice, Quot.sound)
+        run: |
+          lake env lean tests/prototype/Trust.lean | tee trust.log
+          python3 - <<'PY'
+          import re, sys
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          text = open("trust.log").read()
+          reports = re.findall(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text)
+          if not reports:
+              sys.exit("no axiom reports found in Trust.lean output")
+          bad = {name: sorted(set(a.strip() for a in axs.split(",") if a.strip()) - allowed)
+                 for name, axs in reports}
+          bad = {k: v for k, v in bad.items() if v}
+          for name, axs in bad.items():
+              print(f"{name}: {', '.join(axs)}")
+          sys.exit(1 if bad else 0)
+          PY

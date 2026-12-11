@@ -225,7 +225,7 @@ private theorem record_conds_measure_termination :
               simp [record_cond]
               exact ⟨hpreserve, hP.2⟩
           | Lcond cond args s1 s2 =>
-              unfold record_cond
+              delta record_cond
               cases hpeq : peq (U.repr u s1) (U.repr u s2) with
               | right hneq =>
                   simp [hpeq]
@@ -1898,7 +1898,7 @@ private def record_cond_correct_aux
   | cons instr tail =>
       cases instr with
       | Lcond cond args s1 s2 =>
-          unfold record_cond
+          delta record_cond
           cases hpeq : peq (U.repr u s1) (U.repr u s2) with
           | right hneq => exact ⟨f, by simp [hpeq, BMC]⟩
           | left heq =>
@@ -2225,7 +2225,7 @@ private theorem gotos_measure_cond_step
   | cons instr tail =>
       cases instr with
       | Lcond cond args s1 s2 =>
-          unfold record_cond_measure record_cond
+          delta record_cond_measure record_cond
           rw [show peqNode = peq from rfl]
           cases hpeq : peq (U.repr u s1) (U.repr u s2) with
           | right hneq => simpa [hpeq] using BMC

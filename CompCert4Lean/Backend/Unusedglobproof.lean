@@ -4955,7 +4955,7 @@ private theorem ug_link_def_either
           rcases v2 with ⟨info2, i2, ro2, vo2⟩
           cases info1
           cases info2
-          unfold link_def link_vardef at hlink
+          simp only [link_def, link_vardef] at hlink
           simp only [Linker_unit, Linker.link] at hlink
           cases hi : link_varinit i1 i2 with
           | none => simp [hi] at hlink

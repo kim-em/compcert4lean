@@ -1830,7 +1830,7 @@ private theorem cmp_inj_ptrs (m : mem) (c : comparison) (b1 b2 : block) (o1 o2 :
        else if Mem.valid_pointer m b1 (Ptrofs.unsigned o1) &&
                Mem.valid_pointer m b2 (Ptrofs.unsigned o2) then
          Val.cmp_different_blocks c else none) := by
-  unfold Val.cmplu_bool
+  delta Val.cmplu_bool
   run_tac
     let env ← Lean.MonadEnv.getEnv
     for (n, _) in env.constants.toList do

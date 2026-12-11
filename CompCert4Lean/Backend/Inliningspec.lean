@@ -595,7 +595,8 @@ theorem funenv_program_compat : funenv_program_compatStatement := by
             · intro id0 f hget
               have hget' : PTree.get id0 (PTree.set (show positive from id) f0
                 (fenv : PTree.t function)) = some f := by
-                simpa [add_globdef, hi] using hget
+                delta add_globdef at hget
+                simpa [hi] using hget
               have hsenv := @PTree.getSet_equation function id0
                 (show positive from id) f0 (fenv : PTree.tree function)
               rw [hsenv] at hget'
@@ -623,7 +624,8 @@ theorem funenv_program_compat : funenv_program_compatStatement := by
             · intro id0 f hget
               have hget' : PTree.get id0 (PTree.remove (show positive from id)
                 (fenv : PTree.t function)) = some f := by
-                simpa [add_globdef, hi] using hget
+                delta add_globdef at hget
+                simpa [hi] using hget
               have hr := @PTree.getRemove_equation function id0 (show positive from id)
                 (fenv : PTree.tree function)
               rw [hr] at hget'

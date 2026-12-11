@@ -4627,7 +4627,7 @@ private theorem conversion_zadd_positive (n : Nat) (hn : 0 < n) :
 
 private theorem conversion_isNaN32_decode (value : float32) :
     Binary.is_nan (decode32 value) = isNaN32 value := by
-  unfold decode32 isNaN32 Binary.is_nan
+  unfold decode32 isNaN32
   change Binary.is_nan
     (Bits.binary_float_of_bits_unchecked
       (ZArith.BinInt.Z.of_nat 23) (ZArith.BinInt.Z.of_nat 8) _ _ _
@@ -5552,7 +5552,7 @@ private theorem conversion_zadd64_positive (n : Nat) (hn : 0 < n) :
 
 private theorem conversion_isNaN64_decode (value : float) :
     Binary.is_nan (decode64 value) = isNaN64 value := by
-  unfold decode64 isNaN64 Binary.is_nan
+  unfold decode64 isNaN64
   change Binary.is_nan
     (Bits.binary_float_of_bits_unchecked
       (ZArith.BinInt.Z.of_nat 52) (ZArith.BinInt.Z.of_nat 11) _ _ _
