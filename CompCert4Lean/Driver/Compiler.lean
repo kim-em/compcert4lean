@@ -270,6 +270,29 @@ def transf_c_program
       (binary32_inverse_certificate := binary32_inverse_certificate)
       cfg selectionOracle inlineCfg regallocOracle enumerationService)
 
+/-- The pipeline from the output of `SimplLocals` (Clight with temporaries as
+parameters) to Asm: Cshmgen, Cminorgen, then `transf_cminor_program`.  This is
+the suffix of `transf_clight_program` after `SimplLocals`. -/
+def transf_clight2_program
+    [binary64_certificate : BinaryNormalizeCertificate (zOfNat 53) (zOfNat 1024)]
+    [binary32_certificate : BinaryNormalizeCertificate (zOfNat 24) (zOfNat 128)]
+    [binary64_inverse_certificate : BexactInverseCertificate (zOfNat 53) (zOfNat 1024)]
+    [binary32_inverse_certificate : BexactInverseCertificate (zOfNat 24) (zOfNat 128)]
+    (cfg : CompilerConfig)
+    (selectionOracle : Selection.SelectionOracle)
+    (inlineCfg : Inlining.InliningConfig)
+    (regallocOracle : Allocation.RegallocOracle)
+    (enumerationService : Linearize.EnumerationService)
+    (p : Clight.program) : Res Asm.program :=
+  apply_partial _ _
+    (apply_partial _ _ (Cshmgen.transl_program p) Cminorgen.transl_program)
+    (transf_cminor_program
+      (binary64_certificate := binary64_certificate)
+      (binary32_certificate := binary32_certificate)
+      (binary64_inverse_certificate := binary64_inverse_certificate)
+      (binary32_inverse_certificate := binary32_inverse_certificate)
+      cfg selectionOracle inlineCfg regallocOracle enumerationService)
+
 /-! ## Relational compiler surface -/
 
 /-! The source pass list is typed by the language linker carried by each
@@ -651,6 +674,55 @@ def match_prog
     cfg selectionOracle inlineCfg regallocOracle enumerationService
     csyntaxLinkerCertificate clightLinkerCertificate passCertificates)) p tp
 
+/-- The pass relations of `transf_clight2_program`, from Cshmgen to Asmgen.
+This is the suffix of `match_prog` after `SimplLocals`, unfolded and without
+the linking certificates, so it relates a single Clight program to Asm. -/
+def match_clight2_prog
+    [binary64_certificate : BinaryNormalizeCertificate (zOfNat 53) (zOfNat 1024)]
+    [binary32_certificate : BinaryNormalizeCertificate (zOfNat 24) (zOfNat 128)]
+    [binary64_inverse_certificate : BexactInverseCertificate (zOfNat 53) (zOfNat 1024)]
+    [binary32_inverse_certificate : BexactInverseCertificate (zOfNat 24) (zOfNat 128)]
+    (cfg : CompilerConfig)
+    (selectionOracle : Selection.SelectionOracle)
+    (inlineCfg : Inlining.InliningConfig)
+    (regallocOracle : Allocation.RegallocOracle)
+    (enumerationService : Linearize.EnumerationService)
+    (p : Clight.program) (tp : Asm.program) : Prop :=
+  ∃ p3, Cshmgenproof.match_prog p p3 ∧
+  ∃ p4, Cminorgenproof.match_prog p3 p4 ∧
+  ∃ p5, Selectionproof.match_prog cfg selectionOracle
+          (binary64_certificate := binary64_certificate)
+          (binary32_certificate := binary32_certificate)
+          (binary64_inverse_certificate := binary64_inverse_certificate)
+          (binary32_inverse_certificate := binary32_inverse_certificate) p4 p5 ∧
+  ∃ p6, RTLgenproof.match_prog p5 p6 ∧
+  ∃ p7, match_if (fun _ => Compopts.optim_tailcalls cfg)
+          (Tailcallproof.match_prog cfg) p6 p7 ∧
+  ∃ p8, Inliningproof.match_prog inlineCfg p7 p8 ∧
+  ∃ p9, Renumberproof.match_prog p8 p9 ∧
+  ∃ p10, match_if (fun _ => Compopts.optim_constprop cfg)
+          (Constpropproof.match_prog
+          (binary64_certificate := binary64_certificate)
+          (binary32_certificate := binary32_certificate) cfg) p9 p10 ∧
+  ∃ p11, match_if (fun _ => Compopts.optim_constprop cfg)
+          Renumberproof.match_prog p10 p11 ∧
+  ∃ p12, match_if (fun _ => Compopts.optim_CSE cfg)
+          (CSEproof.match_prog
+          (binary64_certificate := binary64_certificate)
+          (binary32_certificate := binary32_certificate) cfg) p11 p12 ∧
+  ∃ p13, match_if (fun _ => Compopts.optim_redundancy cfg)
+          (Deadcodeproof.match_prog
+          (binary64_certificate := binary64_certificate)
+          (binary32_certificate := binary32_certificate) cfg) p12 p13 ∧
+  ∃ p14, Unusedglobproof.match_prog p13 p14 ∧
+  ∃ p15, Allocproof.match_prog cfg regallocOracle p14 p15 ∧
+  ∃ p16, Tunnelingproof.match_prog p15 p16 ∧
+  ∃ p17, Linearizeproof.match_prog enumerationService p16 p17 ∧
+  ∃ p18, CleanupLabelsproof.match_prog p17 p18 ∧
+  ∃ p19, match_if (fun _ => Compopts.debug cfg) (Debugvarproof.match_prog cfg) p18 p19 ∧
+  ∃ p20, Stackingproof.match_prog cfg p19 p20 ∧
+  ∃ p21, Asmgenproof.match_prog p20 p21 ∧ p21 = tp
+
 /-! ## Exact statement descriptors for the later proof phase -/
 
 def print_identityStatement : Prop :=
@@ -913,17 +985,48 @@ open CompCert4Lean.Cfrontend
 open CompCert4Lean.Backend
 open CompCert4Lean.X86
 
-set_option maxRecDepth 4096 in
-set_option maxHeartbeats 800000 in
-theorem transf_c_program_match
+/-- `transf_c_program` factors through `SimplExpr`, `SimplLocals` and
+`transf_clight2_program`. -/
+theorem transf_c_program_eq_clight2
     [binary64_certificate : BinaryNormalizeCertificate (zOfNat 53) (zOfNat 1024)]
     [binary32_certificate : BinaryNormalizeCertificate (zOfNat 24) (zOfNat 128)]
     [binary64_inverse_certificate : BexactInverseCertificate (zOfNat 53) (zOfNat 1024)]
-    [binary32_inverse_certificate : BexactInverseCertificate (zOfNat 24) (zOfNat 128)] :
-    transf_c_program_matchStatement := by
-  intro cfg selectionOracle inlineCfg regallocOracle enumerationService
-    csyntaxLinkerCertificate clightLinkerCertificate passCertificates ctx prog target compiled
-  unfold transf_c_program transf_clight_program transf_cminor_program transf_rtl_program at compiled
+    [binary32_inverse_certificate : BexactInverseCertificate (zOfNat 24) (zOfNat 128)]
+    (cfg : CompilerConfig)
+    (selectionOracle : Selection.SelectionOracle)
+    (inlineCfg : Inlining.InliningConfig)
+    (regallocOracle : Allocation.RegallocOracle)
+    (enumerationService : Linearize.EnumerationService)
+    (ctx : SimplExpr.FreshIdentContext)
+    (p : Csyntax.program) (c1 c2 : Clight.program)
+    (h1 : SimplExpr.transl_program
+      (binary64_certificate := binary64_certificate)
+      (binary32_certificate := binary32_certificate) ctx p = .OK c1)
+    (h2 : SimplLocals.transf_program cfg c1 = .OK c2) :
+    transf_c_program cfg selectionOracle inlineCfg regallocOracle enumerationService ctx p =
+      transf_clight2_program cfg selectionOracle inlineCfg regallocOracle enumerationService
+        c2 := by
+  simp only [transf_c_program, transf_clight_program, transf_clight2_program, time, print,
+    apply_total, apply_partial, h1, h2]
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 800000 in
+/-- A successful run of `transf_clight2_program` satisfies `match_clight2_prog`. -/
+theorem transf_clight2_program_match
+    [binary64_certificate : BinaryNormalizeCertificate (zOfNat 53) (zOfNat 1024)]
+    [binary32_certificate : BinaryNormalizeCertificate (zOfNat 24) (zOfNat 128)]
+    [binary64_inverse_certificate : BexactInverseCertificate (zOfNat 53) (zOfNat 1024)]
+    [binary32_inverse_certificate : BexactInverseCertificate (zOfNat 24) (zOfNat 128)]
+    (cfg : CompilerConfig)
+    (selectionOracle : Selection.SelectionOracle)
+    (inlineCfg : Inlining.InliningConfig)
+    (regallocOracle : Allocation.RegallocOracle)
+    (enumerationService : Linearize.EnumerationService)
+    (p : Clight.program) (tp : Asm.program)
+    (compiled : transf_clight2_program cfg selectionOracle inlineCfg regallocOracle
+      enumerationService p = .OK tp) :
+    match_clight2_prog cfg selectionOracle inlineCfg regallocOracle enumerationService p tp := by
+  unfold transf_clight2_program transf_cminor_program transf_rtl_program at compiled
   simp only [time, print, apply_total, apply_partial] at compiled
   repeat first
     | contradiction
@@ -931,10 +1034,6 @@ theorem transf_c_program_match
   all_goals
     simp_all only [CompCert4Lean.Common.Errors.res.OK.injEq]
     subst_vars
-    simp only [match_prog, CompCert's_passes, compose_passes, pass_compose,
-      pass_identity]
-    refine ⟨_, SimplExprproof.transf_program_match ctx _ _ (by assumption), ?_⟩
-    refine ⟨_, SimplLocalsproof.match_transf_program cfg _ _ (by assumption), ?_⟩
     refine ⟨_, Cshmgenproof.transf_program_match _ _ (by assumption), ?_⟩
     refine ⟨_, Cminorgenproof.transf_program_match _ _ (by assumption), ?_⟩
     refine ⟨_, Selectionproof.transf_program_match cfg selectionOracle _ _ (by assumption), ?_⟩
@@ -953,7 +1052,32 @@ theorem transf_c_program_match
     refine ⟨_, CleanupLabelsproof.transf_program_match _, ?_⟩
     refine ⟨_, partial_if_match _ _ _ _ _ _ (Debugvarproof.transf_program_match cfg) (by assumption), ?_⟩
     refine ⟨_, Stackingproof.transf_program_match cfg _ _ (by assumption), ?_⟩
-    exact ⟨target, Asmgenproof.transf_program_match _ _ compiled, rfl⟩
+    exact ⟨tp, Asmgenproof.transf_program_match _ _ compiled, rfl⟩
+
+theorem transf_c_program_match
+    [binary64_certificate : BinaryNormalizeCertificate (zOfNat 53) (zOfNat 1024)]
+    [binary32_certificate : BinaryNormalizeCertificate (zOfNat 24) (zOfNat 128)]
+    [binary64_inverse_certificate : BexactInverseCertificate (zOfNat 53) (zOfNat 1024)]
+    [binary32_inverse_certificate : BexactInverseCertificate (zOfNat 24) (zOfNat 128)] :
+    transf_c_program_matchStatement := by
+  intro cfg selectionOracle inlineCfg regallocOracle enumerationService
+    csyntaxLinkerCertificate clightLinkerCertificate passCertificates ctx prog target compiled
+  cases h1 : SimplExpr.transl_program ctx prog with
+  | Error _ =>
+    simp [transf_c_program, time, apply_partial, h1] at compiled
+  | OK c1 =>
+    cases h2 : SimplLocals.transf_program cfg c1 with
+    | Error _ =>
+      simp [transf_c_program, transf_clight_program, time, print, apply_total, apply_partial,
+        h1, h2] at compiled
+    | OK c2 =>
+      rw [transf_c_program_eq_clight2 cfg selectionOracle inlineCfg regallocOracle
+        enumerationService ctx prog c1 c2 h1 h2] at compiled
+      simp only [match_prog, CompCert's_passes, compose_passes, pass_compose, pass_identity]
+      exact ⟨c1, SimplExprproof.transf_program_match ctx _ _ h1,
+        c2, SimplLocalsproof.match_transf_program cfg _ _ h2,
+        transf_clight2_program_match cfg selectionOracle inlineCfg regallocOracle
+          enumerationService c2 target compiled⟩
 
 end CompCert4Lean.Driver.Compiler
 
@@ -1491,6 +1615,82 @@ open CompCert4Lean.Backend
 open CompCert4Lean.X86
 
 set_option maxRecDepth 4096 in
+/-- The passes from Cshmgen to Asmgen compose to a forward simulation from
+`Clight.semantics2` to Asm. -/
+theorem match_clight2_prog_forward
+    [binary64_certificate : BinaryNormalizeCertificate (zOfNat 53) (zOfNat 1024)]
+    [binary32_certificate : BinaryNormalizeCertificate (zOfNat 24) (zOfNat 128)]
+    [binary64_inverse_certificate : BexactInverseCertificate (zOfNat 53) (zOfNat 1024)]
+    [binary32_inverse_certificate : BexactInverseCertificate (zOfNat 24) (zOfNat 128)]
+    (cfg : CompilerConfig)
+    (selectionOracle : Selection.SelectionOracle)
+    (inlineCfg : Inlining.InliningConfig)
+    (regallocOracle : Allocation.RegallocOracle)
+    (enumerationService : Linearize.EnumerationService)
+    (providers : CompCert4Lean.Common.ExternalCalls.ExternalCalls)
+    (source : Clight.program) (target : Asm.program)
+    (matched : match_clight2_prog cfg selectionOracle inlineCfg regallocOracle
+      enumerationService source target) :
+    forward_simulation (Clight.semantics2 providers source)
+      (Asm.semantics cfg providers target) := by
+  rcases matched with ⟨program3, match3, program4, match4,
+    program5, match5, program6, match6, program7, match7,
+    program8, match8, program9, match9, program10, match10, program11, match11,
+    program12, match12, program13, match13, program14, match14, program15, match15,
+    program16, match16, program17, match17, program18, match18, program19, match19,
+    program20, match20, program21, match21, rfl⟩
+  refine compose_forward_simulations _ _ _
+    (Cshmgenproof.transl_program_correct providers _ _ match3) ?_
+  refine compose_forward_simulations _ _ _
+    (Cminorgenproof.transl_program_correct providers _ _ match4) ?_
+  refine compose_forward_simulations _ _ _
+    (Selectionproof.transf_program_correct cfg selectionOracle providers _ _ match5) ?_
+  refine compose_forward_simulations _ _ _
+    (RTLgenproof.transf_program_correct providers _ _ match6) ?_
+  refine compose_forward_simulations _ _ _
+    (match_if_simulation _ (RTL.semantics providers) _ _ _ _ match7
+      (Tailcallproof.transf_program_correct cfg providers)) ?_
+  refine compose_forward_simulations _ _ _
+    (Inliningproof.transf_program_correct providers inlineCfg _ _ match8) ?_
+  refine compose_forward_simulations _ _ _
+    (Renumberproof.transf_program_correct providers _ _ match9) ?_
+  refine compose_forward_simulations _ _ _
+    (match_if_simulation _ (RTL.semantics providers) _ _ _ _ match10
+      (Constpropproof.transf_program_correct cfg providers)) ?_
+  refine compose_forward_simulations _ _ _
+    (match_if_simulation _ (RTL.semantics providers) _ _ _ _ match11
+      (Renumberproof.transf_program_correct providers)) ?_
+  refine compose_forward_simulations _ _ _
+    (match_if_simulation _ (RTL.semantics providers) _ _ _ _ match12
+      (CSEproof.transf_program_correct cfg providers)) ?_
+  refine compose_forward_simulations _ _ _
+    (match_if_simulation _ (RTL.semantics providers) _ _ _ _ match13
+      (fun source target => Deadcodeproof.transf_program_correct cfg source target providers)) ?_
+  refine compose_forward_simulations _ _ _
+    (Unusedglobproof.transf_program_correct providers _ _ match14) ?_
+  refine compose_forward_simulations _ _ _
+    (Allocproof.transf_program_correct cfg regallocOracle providers _ _ match15) ?_
+  refine compose_forward_simulations _ _ _
+    (Tunnelingproof.transf_program_correct cfg providers _ _ match16) ?_
+  refine compose_forward_simulations _ _ _
+    (Linearizeproof.transf_program_correct cfg providers enumerationService _ _ match17) ?_
+  refine compose_forward_simulations _ _ _
+    (CleanupLabelsproof.transf_program_correct cfg providers _ _ match18) ?_
+  refine compose_forward_simulations _ _ _
+    (match_if_simulation _ (Linear.semantics cfg providers) _ _ _ _ match19
+      (Debugvarproof.transf_program_correct cfg providers)) ?_
+  refine compose_forward_simulations _ _ _
+    (Stackingproof.transf_program_correct cfg providers Asmgenproof0.return_address_offset
+      Asmgenproof.return_address_exists _ _
+      (Bounds.function_bounds_bound_local_pos_proof cfg)
+      (Bounds.function_bounds_bound_outgoing_pos_proof cfg)
+      (Bounds.function_bounds_bound_stack_data_pos_proof cfg)
+      (Bounds.function_bounds_used_callee_save_norepet_proof cfg)
+      (Bounds.function_bounds_used_callee_save_prop_proof cfg) match20) ?_
+  exact Asmgenproof.transf_program_correct cfg providers _ _ match21
+
+
+set_option maxRecDepth 4096 in
 theorem cstrategy_semantic_preservation
     [binary64_certificate : BinaryNormalizeCertificate (zOfNat 53) (zOfNat 1024)]
     [binary32_certificate : BinaryNormalizeCertificate (zOfNat 24) (zOfNat 128)]
@@ -1500,73 +1700,20 @@ theorem cstrategy_semantic_preservation
   intro cfg selectionOracle inlineCfg regallocOracle enumerationService
     csyntaxLinkerCertificate clightLinkerCertificate passCertificates providers source target matched
   simp only [match_prog, CompCert's_passes, compose_passes, pass_compose, pass_identity] at matched
-  rcases matched with ⟨program1, match1, program2, match2, program3, match3,
-    program4, match4, program5, match5, program6, match6, program7, match7,
-    program8, match8, program9, match9, program10, match10, program11, match11,
-    program12, match12, program13, match13, program14, match14, program15, match15,
-    program16, match16, program17, match17, program18, match18, program19, match19,
-    program20, match20, program21, match21, sameTarget⟩
-  subst target
+  rcases matched with ⟨program1, match1, program2, match2, rest⟩
   have forward : forward_simulation (Cstrategy.semantics providers source)
-      (Asm.semantics cfg providers program21) := by
-    refine compose_forward_simulations _ _ _
-      (SimplExprproof.transl_program_correct providers _ _ match1) ?_
-    refine compose_forward_simulations _ _ _
-      (SimplLocalsproof.transf_program_correct cfg providers _ _ match2) ?_
-    refine compose_forward_simulations _ _ _
-      (Cshmgenproof.transl_program_correct providers _ _ match3) ?_
-    refine compose_forward_simulations _ _ _
-      (Cminorgenproof.transl_program_correct providers _ _ match4) ?_
-    refine compose_forward_simulations _ _ _
-      (Selectionproof.transf_program_correct cfg selectionOracle providers _ _ match5) ?_
-    refine compose_forward_simulations _ _ _
-      (RTLgenproof.transf_program_correct providers _ _ match6) ?_
-    refine compose_forward_simulations _ _ _
-      (match_if_simulation _ (RTL.semantics providers) _ _ _ _ match7
-        (Tailcallproof.transf_program_correct cfg providers)) ?_
-    refine compose_forward_simulations _ _ _
-      (Inliningproof.transf_program_correct providers inlineCfg _ _ match8) ?_
-    refine compose_forward_simulations _ _ _
-      (Renumberproof.transf_program_correct providers _ _ match9) ?_
-    refine compose_forward_simulations _ _ _
-      (match_if_simulation _ (RTL.semantics providers) _ _ _ _ match10
-        (Constpropproof.transf_program_correct cfg providers)) ?_
-    refine compose_forward_simulations _ _ _
-      (match_if_simulation _ (RTL.semantics providers) _ _ _ _ match11
-        (Renumberproof.transf_program_correct providers)) ?_
-    refine compose_forward_simulations _ _ _
-      (match_if_simulation _ (RTL.semantics providers) _ _ _ _ match12
-        (CSEproof.transf_program_correct cfg providers)) ?_
-    refine compose_forward_simulations _ _ _
-      (match_if_simulation _ (RTL.semantics providers) _ _ _ _ match13
-        (fun source target => Deadcodeproof.transf_program_correct cfg source target providers)) ?_
-    refine compose_forward_simulations _ _ _
-      (Unusedglobproof.transf_program_correct providers _ _ match14) ?_
-    refine compose_forward_simulations _ _ _
-      (Allocproof.transf_program_correct cfg regallocOracle providers _ _ match15) ?_
-    refine compose_forward_simulations _ _ _
-      (Tunnelingproof.transf_program_correct cfg providers _ _ match16) ?_
-    refine compose_forward_simulations _ _ _
-      (Linearizeproof.transf_program_correct cfg providers enumerationService _ _ match17) ?_
-    refine compose_forward_simulations _ _ _
-      (CleanupLabelsproof.transf_program_correct cfg providers _ _ match18) ?_
-    refine compose_forward_simulations _ _ _
-      (match_if_simulation _ (Linear.semantics cfg providers) _ _ _ _ match19
-        (Debugvarproof.transf_program_correct cfg providers)) ?_
-    refine compose_forward_simulations _ _ _
-      (Stackingproof.transf_program_correct cfg providers Asmgenproof0.return_address_offset
-        Asmgenproof.return_address_exists _ _
-        (Bounds.function_bounds_bound_local_pos_proof cfg)
-        (Bounds.function_bounds_bound_outgoing_pos_proof cfg)
-        (Bounds.function_bounds_bound_stack_data_pos_proof cfg)
-        (Bounds.function_bounds_used_callee_save_norepet_proof cfg)
-        (Bounds.function_bounds_used_callee_save_prop_proof cfg) match20) ?_
-    exact Asmgenproof.transf_program_correct cfg providers _ _ match21
+      (Asm.semantics cfg providers target) :=
+    compose_forward_simulations _ _ _
+      (SimplExprproof.transl_program_correct providers _ _ match1)
+      (compose_forward_simulations _ _ _
+        (SimplLocalsproof.transf_program_correct cfg providers _ _ match2)
+        (match_clight2_prog_forward cfg selectionOracle inlineCfg regallocOracle
+          enumerationService providers program2 target rest))
   refine ⟨forward, forward_to_backward_simulation _ _ ?_ ?_ ?_⟩
   · exact factor_forward_simulation _ _ forward
-      (Asm.semantics_determinate_proof cfg providers program21).sd_traces
+      (Asm.semantics_determinate_proof cfg providers target).sd_traces
   · exact atomic_receptive _ (Cstrategy.semantics_strongly_receptive providers source)
-  · exact Asm.semantics_determinate_proof cfg providers program21
+  · exact Asm.semantics_determinate_proof cfg providers target
 
 end CompCert4Lean.Driver.Compiler
 
