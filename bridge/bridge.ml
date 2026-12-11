@@ -115,6 +115,106 @@ let allocation_context_json () =
     (List.map (fun name -> `String name)
       (List.sort_uniq compare (List.map canonical_register_name !CPragmas.reserved_registers)))]
 
+(* Names are JSON strings, or byte arrays when they are not valid UTF-8 (for
+   example atoms interned from __builtin_debug string arguments). *)
+let enc_name name = if String.is_valid_utf_8 name then `String name else enc_string name
+let dec_name = function `String name -> name | bytes -> dec_string bytes
+
+(* The frontend's declaration facts for one identifier, which the assembly
+   printer consults for visibility, alignment, sections and inline status.
+   Source locations are dropped: they are printed only with -g. *)
+let enc_storage = function
+  | C.Storage_default -> `String "default"
+  | C.Storage_extern -> `String "extern"
+  | C.Storage_static -> `String "static"
+  | _ -> failwith "unsupported global storage class"
+let dec_storage = function
+  | `String "default" -> C.Storage_default
+  | `String "extern" -> C.Storage_extern
+  | `String "static" -> C.Storage_static
+  | _ -> failwith "invalid storage class"
+let enc_initialized = function
+  | Sections.Uninit -> `String "uninit"
+  | Sections.Init -> `String "init"
+  | Sections.Init_reloc -> `String "init_reloc"
+let dec_initialized = function
+  | `String "uninit" -> Sections.Uninit
+  | `String "init" -> Sections.Init
+  | `String "init_reloc" -> Sections.Init_reloc
+  | _ -> failwith "invalid section initialisation"
+let enc_section = function
+  | Sections.Section_text -> node "text" []
+  | Sections.Section_data i -> node "data" [enc_initialized i]
+  | Sections.Section_small_data i -> node "small_data" [enc_initialized i]
+  | Sections.Section_const i -> node "const" [enc_initialized i]
+  | Sections.Section_small_const i -> node "small_const" [enc_initialized i]
+  | Sections.Section_string size -> node "string" [enc_small_int size]
+  | Sections.Section_literal size -> node "literal" [enc_small_int size]
+  | Sections.Section_jumptable -> node "jumptable" []
+  | Sections.Section_user (name, writable, executable) ->
+      node "user" [enc_name name; `Bool writable; `Bool executable]
+  | _ -> failwith "unsupported section for a global"
+let dec_section = function
+  | `List [`String "text"] -> Sections.Section_text
+  | `List [`String "data"; i] -> Sections.Section_data (dec_initialized i)
+  | `List [`String "small_data"; i] -> Sections.Section_small_data (dec_initialized i)
+  | `List [`String "const"; i] -> Sections.Section_const (dec_initialized i)
+  | `List [`String "small_const"; i] -> Sections.Section_small_const (dec_initialized i)
+  | `List [`String "string"; size] -> Sections.Section_string (dec_small_int size)
+  | `List [`String "literal"; size] -> Sections.Section_literal (dec_small_int size)
+  | `List [`String "jumptable"] -> Sections.Section_jumptable
+  | `List [`String "user"; name; `Bool writable; `Bool executable] ->
+      (* The printer interpolates the name into a quoted .section operand. *)
+      let name = dec_name name in
+      if name = "" || String.exists (fun c -> c = '"' || c = '\\' || Char.code c < 0x20 || Char.code c = 0x7f) name
+      then failwith "invalid user section name";
+      Sections.Section_user (name, writable, executable)
+  | _ -> failwith "invalid section"
+let enc_access = function
+  | Sections.Access_default -> `String "default"
+  | Sections.Access_near -> `String "near"
+  | Sections.Access_far -> `String "far"
+let dec_access = function
+  | `String "default" -> Sections.Access_default
+  | `String "near" -> Sections.Access_near
+  | `String "far" -> Sections.Access_far
+  | _ -> failwith "invalid access mode"
+let enc_inline = function
+  | C2C.No_specifier -> `String "none"
+  | C2C.Inline -> `String "inline"
+  | C2C.Noinline -> `String "noinline"
+let dec_inline = function
+  | `String "none" -> C2C.No_specifier
+  | `String "inline" -> C2C.Inline
+  | `String "noinline" -> C2C.Noinline
+  | _ -> failwith "invalid inline status"
+let declaration_fields = ["access"; "alignment"; "defined"; "inline"; "sections"; "size"; "storage"]
+let enc_declaration (facts : C2C.atom_info) =
+  `Assoc ["storage", enc_storage facts.C2C.a_storage;
+          "defined", `Bool facts.C2C.a_defined;
+          "size", (match facts.C2C.a_size with None -> `Null | Some size -> `String (Int64.to_string size));
+          "alignment", enc_option enc_small_int facts.C2C.a_alignment;
+          "sections", enc_list enc_section facts.C2C.a_sections;
+          "access", enc_access facts.C2C.a_access;
+          "inline", enc_inline facts.C2C.a_inline]
+let dec_declaration = function
+  | `Assoc fields as facts ->
+      if List.sort compare (List.map fst fields) <> declaration_fields then
+        failwith "invalid declaration fields";
+      { C2C.a_storage = dec_storage (member "storage" facts);
+        a_defined = dec_bool (member "defined" facts);
+        a_size = dec_option dec_int64 (member "size" facts);
+        a_alignment = dec_option dec_small_int (member "alignment" facts);
+        a_sections = dec_list dec_section (member "sections" facts);
+        a_access = dec_access (member "access" facts);
+        a_inline = dec_inline (member "inline" facts);
+        a_loc = Cutil.no_loc }
+  | _ -> failwith "invalid declaration"
+
+let sorted_by_identifier table =
+  List.sort (fun (left, _) (right, _) -> compare_positive left right)
+    (Hashtbl.fold (fun identifier value result -> (identifier, value) :: result) table [])
+
 let source_json configuration (source : Csyntax.program) =
   `Assoc ["format", `String format_version;
           "target", `String (target ());
@@ -124,7 +224,12 @@ let source_json configuration (source : Csyntax.program) =
           "definitions", enc_list (enc_pair enc_pos enc_CGlobdef) source.prog_defs;
           "public", enc_list enc_pos source.prog_public;
           "main", enc_pos source.prog_main;
-          "composites", enc_list enc_Ctypes_composite_definition source.prog_types]
+          "composites", enc_list enc_Ctypes_composite_definition source.prog_types;
+          "names", `List (List.map (fun (identifier, name) -> `List [enc_pos identifier; enc_name name])
+            (sorted_by_identifier Camlcoq.string_of_atom));
+          "declarations", `List (List.map (fun (identifier, facts) ->
+              `List [enc_pos identifier; enc_declaration facts])
+            (sorted_by_identifier C2C.decl_atom))]
 
 let same_ireg left right = Asm.ireg_eq left right
 
@@ -344,8 +449,213 @@ let respond_error error =
   Yojson.Basic.to_channel stdout (`Assoc ["ok", `Bool false; "error", `String message]);
   output_char stdout '\n'; flush stdout
 
-let run_request request read_request =
+(* Print a whole program whose identifiers are not those of a frontend run in
+   this process, for example several translation units renamed into one
+   numbering and linked in Lean. The request supplies the assembly name of
+   every program identifier in "names" and either the frontend's declaration
+   facts for every defined symbol in "declarations", in the format of the
+   frontend's Csyntax interchange file, or an explicit
+   "default_declarations": true. With declarations the output matches what the
+   "print" operation produces for the same facts. The defaults make defined
+   symbols local unless they are in the program's public list and otherwise
+   use the printer's defaults: functions in .text, variables in .data with
+   8-byte alignment, and every internal function printed, which is wrong for
+   programs that rely on explicit alignment, sections or C99 inline
+   definitions. *)
+let print_named request =
   configure request;
+  let data = Yojson.Basic.from_file (text "input" request) in
+  if text "format" data <> format_version || text "target" data <> target () then
+    failwith "unsupported assembly interchange version/target";
+  let relocation = ["pic", `Bool !Clflags.option_fpic; "pie", `Bool !Clflags.option_fpie;
+                    "common", `Bool !Clflags.option_fcommon] in
+  let compatible = match member "configuration" data with
+    | `Null -> List.for_all (fun (_, value) -> value = `Bool false) relocation
+    | `Assoc _ as configuration ->
+        List.for_all (fun (name, value) -> Yojson.Basic.equal (member name configuration) value) relocation &&
+        member "optimization" configuration = `String !optimization
+    | _ -> false in
+  if not compatible then failwith "inconsistent assembly relocation configuration";
+  (match member "allocationContext" data with
+   | `Null | `Assoc [("reserved", `List [])] -> ()
+   | _ -> failwith "inconsistent reserved-register allocation context");
+  let program = dec_AProgram (member "program" data) in
+  Hashtbl.reset string_of_atom;
+  Hashtbl.reset atom_of_string;
+  Hashtbl.reset C2C.decl_atom;
+  List.iter (function
+    | `List [identifier; name] ->
+        let atom = dec_pos identifier and name = dec_name name in
+        if Hashtbl.mem string_of_atom atom then
+          failwith ("duplicate name for identifier " ^ string_of_positive atom);
+        Hashtbl.add string_of_atom atom name
+    | _ -> failwith "invalid name entry")
+    (dec_list (fun entry -> entry) (member "names" request));
+  let defined = function
+    | AST.Gfun (AST.Internal _) -> true
+    | AST.Gvar variable -> variable.AST.gvar_init <> []
+    | AST.Gfun (AST.External _) -> false in
+  let public identifier = List.mem identifier program.AST.prog_public in
+  (* Every symbol the printer can emit: definitions, declarations, the public
+     list, main, and the operands that refer to symbols. Only these names are
+     visible to interning, so expansion cannot resolve a helper such as
+     __compcert_va_saveregs to an unrelated identifier. *)
+  let symbols = Hashtbl.create 103 in
+  let add_symbol identifier = Hashtbl.replace symbols identifier () in
+  List.iter (fun (identifier, _) -> add_symbol identifier) program.AST.prog_defs;
+  List.iter add_symbol program.AST.prog_public;
+  add_symbol program.AST.prog_main;
+  let rec references = function
+    | `List [`String ("Pcall_s" | "Pjmp_s"); identifier; _]
+    | `List [`String "Pmov_rs"; _; identifier]
+    | `List [`String "Addrmode"; _; _; `List [`String "inr"; `List [identifier; _]]]
+    | `List [`String "BA_loadglobal"; _; identifier; _]
+    | `List [`String ("BA_addrglobal" | "Init_addrof"); identifier; _] as node ->
+        add_symbol (dec_pos identifier);
+        (match node with `List children -> List.iter references children | _ -> ())
+    | `List children -> List.iter references children
+    | _ -> () in
+  references (member "program" data);
+  let reserved = ["__negd_mask"; "__absd_mask"; "__negs_mask"; "__abss_mask"] in
+  (* Names are printed verbatim, so they must be plain assembler symbols: GNU
+     as would otherwise read a quoted spelling as another symbol. *)
+  let plain_symbol name =
+    name <> "" && not ('0' <= name.[0] && name.[0] <= '9') && name.[0] <> '.' &&
+    String.for_all (fun c -> match c with
+      | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | '.' | '$' -> true
+      | c -> Char.code c >= 0x80) name in
+  Hashtbl.iter (fun identifier () ->
+    match Hashtbl.find_opt string_of_atom identifier with
+    | None -> failwith ("no name for symbol " ^ string_of_positive identifier)
+    | Some name ->
+        if not (plain_symbol name) || List.mem name reserved then
+          failwith ("invalid symbol name \"" ^ String.escaped name ^ "\"");
+        if Hashtbl.mem atom_of_string name then failwith ("two program symbols are named " ^ name);
+        Hashtbl.add atom_of_string name identifier)
+    symbols;
+  (* Atoms that expansion interns, such as __compcert_va_saveregs, must not
+     reuse a supplied identifier. *)
+  next_atom := BinPos.Pos.succ (Hashtbl.fold (fun atom _ largest ->
+      if compare_positive atom largest > 0 then atom else largest)
+    string_of_atom (List.fold_left (fun largest (atom, _) ->
+      if compare_positive atom largest > 0 then atom else largest)
+      BinNums.Coq_xH program.AST.prog_defs));
+  check_program_compatibility program;
+  let label identifier = Hashtbl.find string_of_atom identifier in
+  List.iter (fun (identifier, definition) ->
+    (* Expansion and the runtime own the __compcert_ prefix: a program may
+       declare those helpers but not define them. *)
+    if defined definition && String.starts_with ~prefix:"__compcert_" (label identifier) then
+      failwith ("a program defines the runtime symbol " ^ label identifier);
+    (* Inline assembly templates refer to symbols by their source spelling,
+       which renaming does not update, and debug annotations print their
+       text atoms unescaped; the frontend emits the latter only with -g. *)
+    match definition with
+    | AST.Gfun (AST.Internal code) ->
+        List.iter (function
+          | Asm.Pbuiltin (AST.EF_inline_asm _, _, _) ->
+              failwith ("function " ^ label identifier ^ " contains inline assembly")
+          | Asm.Pbuiltin (AST.EF_debug _, _, _) ->
+              failwith ("function " ^ label identifier ^ " contains debug annotations")
+          | _ -> ()) code.Asm.fn_code
+    | _ -> ())
+    program.AST.prog_defs;
+  (match member "declarations" request, member "default_declarations" request with
+   | `Null, `Null -> failwith "print_named requires declarations or default_declarations"
+   | `Null, `Bool true when !Clflags.option_fcommon ->
+       failwith "printing common symbols requires declarations"
+   | `Null, `Bool true ->
+       List.iter (fun (identifier, definition) ->
+         Hashtbl.add C2C.decl_atom identifier
+           { C2C.a_storage =
+               if not (defined definition) then C.Storage_extern
+               else if public identifier then C.Storage_default else C.Storage_static;
+             a_defined = defined definition; a_size = None; a_alignment = None;
+             a_sections = []; a_access = Sections.Access_default;
+             a_inline = C2C.No_specifier; a_loc = Cutil.no_loc })
+         program.AST.prog_defs
+   | `Null, _ -> failwith "invalid default_declarations"
+   | _, `Bool _ -> failwith "declarations and default_declarations are exclusive"
+   | declarations, `Null ->
+       List.iter (function
+         | `List [identifier; facts] ->
+             let atom = dec_pos identifier in
+             if Hashtbl.mem C2C.decl_atom atom then
+               failwith ("duplicate declaration for identifier " ^ string_of_positive atom);
+             Hashtbl.add C2C.decl_atom atom (dec_declaration facts)
+         | _ -> failwith "invalid declaration entry")
+         (dec_list (fun entry -> entry) declarations);
+       List.iter (fun (identifier, definition) ->
+         if defined definition then
+           match Hashtbl.find_opt C2C.decl_atom identifier with
+           | None -> failwith ("no declaration for defined symbol " ^ label identifier)
+           | Some facts ->
+               if (facts.C2C.a_storage = C.Storage_static) = public identifier then
+                 failwith ("visibility of " ^ label identifier ^ " disagrees with the public list");
+               (* The shape C2C gives each kind of definition; anything else
+                  would make the printer fall back to its defaults. *)
+               let complete = match definition, facts.C2C.a_sections with
+                 | AST.Gfun _, [_; _; _] -> facts.C2C.a_alignment = None && facts.C2C.a_size = None
+                 | AST.Gvar _, [_] ->
+                     (match facts.C2C.a_alignment with
+                      | Some alignment -> alignment > 0 && alignment land (alignment - 1) = 0
+                      | None -> false) && facts.C2C.a_size <> None
+                 | _ -> false in
+               if not complete then
+                 failwith ("incomplete declaration for " ^ label identifier))
+         program.AST.prog_defs
+   | _ -> failwith "invalid default_declarations");
+  (* GNU as gives a section the symbol of its name, which would capture
+     references to a program symbol of the same name. *)
+  Hashtbl.iter (fun _ (facts : C2C.atom_info) ->
+    List.iter (function
+      | Sections.Section_user (name, _, _)
+        when Hashtbl.mem atom_of_string name || String.starts_with ~prefix:"__compcert_" name
+             || List.mem name reserved ->
+          failwith ("section " ^ name ^ " has the name of a program or runtime symbol")
+      | _ -> ()) facts.C2C.a_sections)
+    C2C.decl_atom;
+  (* GNU as keeps the flags of a section's first use, so every use must agree. *)
+  let user_sections = Hashtbl.create 7 in
+  Hashtbl.iter (fun _ (facts : C2C.atom_info) ->
+    List.iter (function
+      | Sections.Section_user (name, writable, executable) ->
+          (match Hashtbl.find_opt user_sections name with
+           | Some flags when flags <> (writable, executable) ->
+               failwith ("section " ^ name ^ " is used with conflicting flags")
+           | _ -> Hashtbl.replace user_sections name (writable, executable))
+      | _ -> ()) facts.C2C.a_sections)
+    C2C.decl_atom;
+  (* The printer emits all-byte initialisers of globals whose names look like
+     the frontend's string literals as .ascii, which is exact only for byte
+     values from 0 to 255. *)
+  List.iter (fun (identifier, definition) ->
+    match definition with
+    | AST.Gvar variable when Str.string_match PrintCsyntax.re_string_literal (label identifier) 0 ->
+        let byte = function
+          | AST.Init_int8 n -> Some (Int32.to_int (camlint_of_coqint n))
+          | _ -> None in
+        let bytes = List.map byte variable.AST.gvar_init in
+        if List.for_all Option.is_some bytes &&
+           List.exists (function Some c -> c < 0 || c > 255 | None -> false) bytes then
+          failwith (label identifier ^ " is named like a string literal but has non-byte values")
+    | _ -> ())
+    program.AST.prog_defs;
+  match Asmexpand.expand_program program with
+  | Errors.Error errors ->
+      Format.eprintf "%a@." Driveraux.print_error errors;
+      failwith "assembly expansion failed"
+  | Errors.OK expanded ->
+      let channel = open_out (text "output" request) in
+      Fun.protect ~finally:(fun () -> close_out channel)
+        (fun () -> PrintAsm.print_program channel expanded)
+
+let run_request request read_request =
+  if member "operation" request = `String "print_named" then begin
+    print_named request;
+    respond ["phase", `String "assembly"]
+  end else
+  let () = configure request in
   Clflags.prepro_options := List.rev (dec_list Yojson.Basic.Util.to_string (member "preprocessor" request));
   let input = text "source" request in
   let preprocessed = text "preprocessed" request in

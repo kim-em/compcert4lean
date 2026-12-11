@@ -74,3 +74,14 @@ let dec_string = function
       | `Int number when number >= 0 && number < 256 -> Char.chr number
       | _ -> failwith "invalid byte") bytes))
   | _ -> failwith "expected byte string"
+let enc_small_int value = `String (string_of_int value)
+let dec_small_int value =
+  let number = decimal value in
+  if Z.sign number < 0 || not (Z.fits_int number) then failwith "integer out of range";
+  Z.to_int number
+let dec_int64 value =
+  let number = decimal value in
+  if not (Z.fits_int64 number) then failwith "integer out of range";
+  Z.to_int64 number
+let compare_positive left right = Z.compare (positive_to_z left) (positive_to_z right)
+let string_of_positive value = Z.to_string (positive_to_z value)

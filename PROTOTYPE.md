@@ -186,6 +186,84 @@ Absence means no reservations. The frontend normalizes repeated pragmas; Lean
 validates and echoes the context; the bridge compares it with its frontend
 snapshot before checking builtin placement and expanding assembly.
 
+### Printing linked programs
+
+The frontend's Csyntax file also carries `names`, an array of
+`[identifier, name]` pairs giving the C name of every identifier, and
+`declarations`, an array of `[identifier, facts]` pairs with CompCert's
+declaration facts from `C2C.decl_atom`. Each `facts` object has exactly the
+fields `storage` (`default`, `extern` or `static`), `defined` (boolean), `size`
+(null or a canonical decimal string), `alignment` (null or a canonical decimal
+string), `sections` (an array of tagged sections: `["text"]`,
+`["data", init]`, `["small_data", init]`, `["const", init]`,
+`["small_const", init]`, `["string", size]`, `["literal", size]`,
+`["jumptable"]` or `["user", name, writable, executable]`, where `init` is
+`uninit`, `init` or `init_reloc`), `access` (`default`, `near` or `far`) and
+`inline` (`none`, `inline` or `noinline`). Names, including user section names,
+are JSON strings, or byte arrays like other strings when they are not valid
+UTF-8. Lean ignores both fields.
+
+A client that renames several translation units into one numbering and links
+them in Lean prints the result with a standalone bridge request:
+
+```json
+{"operation": "print_named", "root": "/path/to/CompCert",
+ "configuration": {"pic": false, "pie": false, "common": false, "optimization": "O0"},
+ "names": [["1", "main"], ["2", "helper.unit"]],
+ "declarations": [["1", {"storage": "default", "defined": true, "size": null,
+   "alignment": null, "sections": [["text"], ["literal", "0"], ["jumptable"]],
+   "access": "default", "inline": "none"}]],
+ "input": "linked-asm.json", "output": "linked.s"}
+```
+
+The input is a `compcert4lean-prototype-v3` assembly file. Its target must
+match the request's optimization profile. Its relocation configuration must
+match the request; an assembly file without a `configuration` object is
+accepted only without PIC, PIE or common symbols. It must have no reserved
+registers. Identifiers are canonical decimal strings. A name entry may appear
+once per identifier. Every program symbol (each definition, declaration,
+public or main identifier, and symbol operand) needs a plain assembler symbol
+name (letters, digits, `_`, `.`, `$` and non-ASCII bytes, not starting with a
+digit or `.`) other than the printer's `__negd_mask`, `__absd_mask`,
+`__negs_mask` and `__abss_mask` literals or a declared user section, and no
+two program symbols may share one. The `__compcert_` prefix belongs to the
+runtime and to symbols that expansion introduces, such as
+`__compcert_va_saveregs`: a program may declare such symbols but not define
+them, and no user section may use the prefix. A variable named like a
+frontend string literal (`__stringlit_` and a digit) whose initialiser is all
+bytes must have byte values from 0 to 255, because the printer emits it with
+`.ascii`. Functions must not contain inline assembly, whose templates name
+symbols by their source spelling, or debug annotations, whose text the printer
+does not escape; the frontend emits the latter only with `-g`.
+
+A request must contain exactly one of `declarations` and
+`"default_declarations": true`. With `declarations`, each identifier may appear
+once and every defined symbol needs facts, with `static` storage exactly when
+the symbol is outside the program's public list; the output is then what
+`print` produces for the same facts. With `"default_declarations": true`,
+defined symbols are local unless public and the printer's defaults apply:
+functions in `.text`, variables in `.data` with 8-byte alignment, and every
+internal function printed. This is **unsafe** for programs that use
+`_Alignas` or other explicit alignment, section pragmas or attributes, or C99
+inline definitions without an external definition: the output silently drops
+the alignment and sections and exports the inline-only bodies. It is rejected
+when common symbols are enabled.
+With `declarations`, each defined symbol's facts must also have the shape the
+frontend gives that kind of definition: an internal function has three
+sections and null alignment and size, and an initialised variable has one
+section, a size and an alignment that is a positive power of two. User
+section names must be nonempty, without quotes, backslashes or control
+characters (they are printed inside a quoted `.section` operand), and every
+use of one section name must have the same writable and executable flags.
+
+The bridge reads requests as one JSON line each on standard input. In server
+mode (`--server` or `COMPCERT4LEAN_BRIDGE_SERVER=1`, as `BridgeServer` uses), each request
+gets one response line: `{"ok": true, "phase": "assembly"}` on success, or
+`{"ok": false, "error": ...}` on failure, after which the server reads the next
+request. Run once without that variable, the bridge handles a single request:
+on success it writes the same success line, and on failure it writes no
+response, reports the error on standard error and exits with status 1.
+
 See `CompCert4Lean/Allocator/README.md` for the upstream implementation checklist,
 algorithm details, focused tests and documented limits. The old spill provider
 and its exclusive helpers are removed. Historical validation reports are retained

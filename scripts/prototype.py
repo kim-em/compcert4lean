@@ -253,7 +253,7 @@ class BridgeServer:
             if response.get("ok") is not True:
                 detail = self.stderr_path.read_text(errors="replace")[-6000:]
                 raise CompileError("CompCert bridge rejected request: " + repr(response) + "\n" + detail)
-            expected = "assembly" if data.get("operation") == "print" else "frontend"
+            expected = "assembly" if data.get("operation") in ("print", "print_named") else "frontend"
             if response.get("phase") != expected:
                 raise CompileError("CompCert bridge protocol error: unexpected phase")
         except (OSError, json.JSONDecodeError) as error:
