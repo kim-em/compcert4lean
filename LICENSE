@@ -22,8 +22,8 @@ File guide (Lean paths below are relative to CompCert4Lean/)
   covers translations of upstream common/ and lib/, Backend/Cminor.lean,
   Cfrontend/{Clight,Cop,Csem,Cstrategy,Csyntax,Ctypes,Ctyping}.lean,
   X86/Builtins1.lean and X86_64/Archi.lean. Common/Events/Core.lean comes from
-  common/Events.v. The independently written Common/ExternalCalls.lean and
-  Lib/Floats/Sqrt.lean are MIT. For the Coq-derived files in Lib/, see below.
+  common/Events.v. The independently written Common/ExternalCalls.lean,
+  Cfrontend/ClightDeterm.lean and Lib/Floats/Sqrt.lean are MIT. For the Coq-derived files in Lib/, see below.
 
 * Flocq 4.2.1, LGPL-3.0-or-later. This covers Flocq/, the Lean translation
   of the floating-point library bundled with CompCert 3.17. The adjacent
